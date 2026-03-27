@@ -10,6 +10,10 @@ type SettingsState = {
   softThresholdPercent: number;
 };
 
+type Props = {
+  onClose?: () => void;
+};
+
 const defaults: SettingsState = {
   openAiApiKey: "",
   geminiApiKey: "",
@@ -18,7 +22,7 @@ const defaults: SettingsState = {
   softThresholdPercent: 80
 };
 
-export function SettingsPanel() {
+export function SettingsPanel({ onClose }: Props) {
   const [state, setState] = useState<SettingsState>(defaults);
   const [hasOpenAiKey, setHasOpenAiKey] = useState(false);
   const [hasGeminiKey, setHasGeminiKey] = useState(false);
@@ -79,9 +83,24 @@ export function SettingsPanel() {
   };
 
   return (
-    <section className="panel">
-      <h2>Provider Keys & Spend Guards</h2>
-      <div className="row">
+    <section className="settings-sheet">
+      <div className="section-heading">
+        <div>
+          <span className="eyebrow">Settings</span>
+          <h2>Provider keys and spend guards</h2>
+        </div>
+        {onClose ? (
+          <button type="button" className="ghost-button" onClick={onClose}>
+            Close
+          </button>
+        ) : null}
+      </div>
+
+      <p className="section-copy">
+        Keep provider access and guardrails here. These values stay hidden from the main workspace but remain easy to adjust when needed.
+      </p>
+
+      <div className="settings-grid">
         <div>
           <label className="label">OpenAI API key</label>
           <input
@@ -100,9 +119,6 @@ export function SettingsPanel() {
             placeholder={hasGeminiKey ? "Saved key on file" : "AIza..."}
           />
         </div>
-      </div>
-
-      <div className="row" style={{ marginTop: 10 }}>
         <div>
           <label className="label">Daily cap (USD)</label>
           <input
@@ -121,7 +137,7 @@ export function SettingsPanel() {
         </div>
       </div>
 
-      <div style={{ marginTop: 10 }}>
+      <div style={{ marginTop: 12 }}>
         <label className="label">Soft warning threshold (%)</label>
         <input
           type="number"
@@ -130,9 +146,9 @@ export function SettingsPanel() {
         />
       </div>
 
-      <div className="actions" style={{ marginTop: 12 }}>
+      <div className="actions" style={{ marginTop: 14 }}>
         <button className="primary" onClick={save} disabled={saving}>
-          {saving ? "Saving..." : "Save Settings"}
+          {saving ? "Saving..." : "Save settings"}
         </button>
         {message ? <span className="tiny">{message}</span> : null}
       </div>

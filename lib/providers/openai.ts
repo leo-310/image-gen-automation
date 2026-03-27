@@ -1,4 +1,5 @@
 import { config } from "@/lib/config";
+import { buildFallbackPromptPackage, frameworkInstructionsFromTemplate } from "@/lib/frameworks";
 import { fetchWithTimeout } from "@/lib/network";
 import type { PromptPackage } from "@/lib/types";
 
@@ -29,6 +30,10 @@ function safeJsonParse(raw: string): PromptPackage | null {
   }
 }
 
+function normalizePrompt(value: string): string {
+  return value.toLowerCase().replace(/\s+/g, " ").replace(/[^\w\s]/g, "").trim();
+}
+
 export async function buildDetailedPrompt(input: BuildPromptInput): Promise<PromptPackage> {
   if (!input.openAiApiKey) {
     throw new Error("OpenAI API key is missing. Save it in settings before running jobs.");
@@ -37,6 +42,7 @@ export async function buildDetailedPrompt(input: BuildPromptInput): Promise<Prom
   const contextLines = input.references.map(
     (ref, index) => `${index + 1}. role=${ref.role}, url=${ref.url}`
   );
+  const frameworkInstructions = frameworkInstructionsFromTemplate(input.framework);
 
   const payload = {
     model: config.openAiModel,
@@ -47,7 +53,9 @@ export async function buildDetailedPrompt(input: BuildPromptInput): Promise<Prom
           {
             type: "input_text",
             text:
-              "You are a prompt engineering specialist for product image generation." +
+              "You are a prompt engineering specialist for image generation." +
+              " Follow the provided framework as a strict transformation spec." +
+              " Preserve explicit user intent, use clear natural language, and avoid generic AI buzzwords." +
               " Return strict JSON only with keys: detailedPrompt, negativePrompt, generationParams, traceNotes."
           }
         ]
@@ -59,9 +67,12 @@ export async function buildDetailedPrompt(input: BuildPromptInput): Promise<Prom
             type: "input_text",
             text: [
               `Vague prompt: ${input.vaguePrompt}`,
-              `Framework JSON: ${JSON.stringify(input.framework ?? {}, null, 2)}`,
+              `Framework instructions:\n${frameworkInstructions}`,
               `Ordered references:\n${contextLines.join("\n")}`,
-              "Generate one production-grade prompt optimized for high quality product visuals."
+              "Generate one production-grade prompt optimized for high quality visuals.",
+              "Think through the framework layers internally and assemble the final prompt in the framework's stated order.",
+              "Use negativePrompt for things that should be avoided.",
+              "Use generationParams only for lightweight structured hints when they add value."
             ].join("\n\n")
           },
           ...input.references.map((ref) => ({
@@ -94,11 +105,9 @@ export async function buildDetailedPrompt(input: BuildPromptInput): Promise<Prom
   const json = (await response.json()) as { output_text?: string };
   const text = json.output_text ?? "";
   const parsed = safeJsonParse(text);
-  if (parsed) return parsed;
+  if (parsed && normalizePrompt(parsed.detailedPrompt) !== normalizePrompt(input.vaguePrompt)) {
+    return parsed;
+  }
 
-  return {
-    detailedPrompt: text || input.vaguePrompt,
-    generationParams: {},
-    traceNotes: "OpenAI did not return strict JSON. Used raw output fallback."
-  };
+  return buildFallbackPromptPackage(input.vaguePrompt, input.framework, input.references);
 }

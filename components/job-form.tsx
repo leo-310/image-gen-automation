@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ChangeEvent, DragEvent } from "react";
 import type { ReferenceRole } from "@/lib/types";
 
 type Props = {
@@ -8,26 +9,76 @@ type Props = {
   onSubmitted: () => void;
 };
 
-const roles: ReferenceRole[] = [
-  "base_product",
-  "target_style",
-  "color_reference",
-  "composition_reference",
-  "background_reference",
-  "other"
+type PreviewFile = {
+  file: File;
+  previewUrl: string;
+};
+
+const roles: Array<{ value: ReferenceRole; label: string }> = [
+  { value: "base_product", label: "Main product" },
+  { value: "target_style", label: "Style direction" },
+  { value: "color_reference", label: "Color cue" },
+  { value: "composition_reference", label: "Layout idea" },
+  { value: "background_reference", label: "Background or setting" },
+  { value: "other", label: "Other" }
 ];
 
 export function JobForm({ selectedFrameworkId, onSubmitted }: Props) {
   const [vaguePrompt, setVaguePrompt] = useState("");
   const [mode, setMode] = useState<"auto" | "approval">("auto");
   const [batchSize, setBatchSize] = useState(1);
-  const [files, setFiles] = useState<File[]>([]);
+  const [previewFiles, setPreviewFiles] = useState<PreviewFile[]>([]);
   const [fileRoles, setFileRoles] = useState<ReferenceRole[]>([]);
-  const [urlRows, setUrlRows] = useState<Array<{ url: string; role: ReferenceRole }>>([{ url: "", role: "other" }]);
+  const [urlRows, setUrlRows] = useState<Array<{ url: string; role: ReferenceRole }>>([
+    { url: "", role: "other" }
+  ]);
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState("");
+  const [dragActive, setDragActive] = useState(false);
+  const previewFilesRef = useRef<PreviewFile[]>([]);
 
-  const filledUrls = useMemo(() => urlRows.filter((r) => r.url.trim()), [urlRows]);
+  const files = useMemo(() => previewFiles.map((entry) => entry.file), [previewFiles]);
+  const filledUrls = useMemo(() => urlRows.filter((row) => row.url.trim()), [urlRows]);
+
+  useEffect(() => {
+    previewFilesRef.current = previewFiles;
+  }, [previewFiles]);
+
+  useEffect(() => {
+    return () => {
+      for (const entry of previewFilesRef.current) {
+        URL.revokeObjectURL(entry.previewUrl);
+      }
+    };
+  }, []);
+
+  const addFiles = (incoming: File[]) => {
+    if (!incoming.length) return;
+
+    setPreviewFiles((prev) => [
+      ...prev,
+      ...incoming.map((file) => ({
+        file,
+        previewUrl: URL.createObjectURL(file)
+      }))
+    ]);
+    setFileRoles((prev) => [...prev, ...incoming.map(() => "other" as const)]);
+  };
+
+  const onFileInput = (event: ChangeEvent<HTMLInputElement>) => {
+    addFiles(Array.from(event.target.files ?? []));
+    event.target.value = "";
+  };
+
+  const removeFile = (index: number) => {
+    setPreviewFiles((prev) => {
+      const next = [...prev];
+      const removed = next.splice(index, 1)[0];
+      if (removed) URL.revokeObjectURL(removed.previewUrl);
+      return next;
+    });
+    setFileRoles((prev) => prev.filter((_, itemIndex) => itemIndex !== index));
+  };
 
   const submit = async () => {
     setSubmitting(true);
@@ -56,37 +107,70 @@ export function JobForm({ selectedFrameworkId, onSubmitted }: Props) {
       return;
     }
 
+    for (const entry of previewFiles) {
+      URL.revokeObjectURL(entry.previewUrl);
+    }
+
     setVaguePrompt("");
-    setFiles([]);
+    setPreviewFiles([]);
     setFileRoles([]);
     setUrlRows([{ url: "", role: "other" }]);
     setMessage(`Submitted ${json.jobIds?.length ?? 0} job(s).`);
     onSubmitted();
   };
 
+  const onDragEnter = (event: DragEvent<HTMLLabelElement>) => {
+    event.preventDefault();
+    setDragActive(true);
+  };
+
+  const onDragOver = (event: DragEvent<HTMLLabelElement>) => {
+    event.preventDefault();
+    setDragActive(true);
+  };
+
+  const onDragLeave = (event: DragEvent<HTMLLabelElement>) => {
+    event.preventDefault();
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    setDragActive(false);
+  };
+
+  const onDrop = (event: DragEvent<HTMLLabelElement>) => {
+    event.preventDefault();
+    setDragActive(false);
+    addFiles(Array.from(event.dataTransfer.files ?? []).filter((file) => file.type.startsWith("image/")));
+  };
+
   return (
-    <section className="panel">
-      <h2>Generate Images</h2>
+    <section className="panel panel-elevated form-panel">
+      <div className="section-heading">
+        <div>
+          <span className="eyebrow">Create</span>
+          <h2>Start a new image batch</h2>
+        </div>
+        <span className="tiny">
+          {selectedFrameworkId ? "Framework selected" : "Using built-in defaults until you pick a framework"}
+        </span>
+      </div>
 
       <div>
-        <label className="label">Vague prompt</label>
         <textarea
           value={vaguePrompt}
           onChange={(e) => setVaguePrompt(e.target.value)}
-          placeholder="Example: Make this towel deep navy and style it in a premium bathroom setup."
+          placeholder="Example: Turn this towel into a premium spa product shot with calm natural light and a believable bathroom setting."
         />
       </div>
 
-      <div className="row" style={{ marginTop: 10 }}>
+      <div className="row" style={{ marginTop: 12 }}>
         <div>
-          <label className="label">Mode</label>
+          <label className="label">Run mode</label>
           <select value={mode} onChange={(e) => setMode(e.target.value as "auto" | "approval")}>
-            <option value="auto">Auto-run</option>
-            <option value="approval">Preview approval</option>
+            <option value="auto">Generate immediately</option>
+            <option value="approval">Let me review the prompt first</option>
           </select>
         </div>
         <div>
-          <label className="label">Batch size</label>
+          <label className="label">How many variations?</label>
           <input
             type="number"
             min={1}
@@ -97,54 +181,62 @@ export function JobForm({ selectedFrameworkId, onSubmitted }: Props) {
         </div>
       </div>
 
-      <div style={{ marginTop: 10 }}>
-        <label className="label">Upload reference images (ordered)</label>
-        <input
-          type="file"
-          accept="image/*"
-          multiple
-          onChange={(e) => {
-            const nextFiles = Array.from(e.target.files ?? []);
-            setFiles(nextFiles);
-            setFileRoles(nextFiles.map(() => "other"));
-          }}
-        />
+      <div style={{ marginTop: 12 }}>
+        <label className="label">Reference images</label>
+        <label
+          className={`dropzone ${dragActive ? "drag-active" : ""}`}
+          onDragEnter={onDragEnter}
+          onDragOver={onDragOver}
+          onDragLeave={onDragLeave}
+          onDrop={onDrop}
+        >
+          <input type="file" accept="image/*" multiple onChange={onFileInput} />
+          <strong>{dragActive ? "Drop images here" : "Drag and drop images here"}</strong>
+          <span>or click to browse. Images keep their order from left to right.</span>
+        </label>
       </div>
 
-      {files.length ? (
-        <div className="list" style={{ marginTop: 10 }}>
-          {files.map((file, idx) => (
-            <div key={`${file.name}-${idx}`} className="row">
-              <div className="tiny">
-                {idx + 1}. {file.name}
+      {previewFiles.length ? (
+        <div className="preview-grid">
+          {previewFiles.map((entry, idx) => (
+            <div key={`${entry.file.name}-${idx}`} className="preview-card">
+              <div className="preview-image-wrap">
+                <img src={entry.previewUrl} alt={entry.file.name} className="preview-image" />
+                <span className="preview-order">#{idx + 1}</span>
               </div>
-              <select
-                value={fileRoles[idx] ?? "other"}
-                onChange={(e) => {
-                  const role = e.target.value as ReferenceRole;
-                  setFileRoles((prev) => {
-                    const next = [...prev];
-                    next[idx] = role;
-                    return next;
-                  });
-                }}
-              >
-                {roles.map((role) => (
-                  <option key={role} value={role}>
-                    {role}
-                  </option>
-                ))}
-              </select>
+              <div className="preview-meta">
+                <strong title={entry.file.name}>{entry.file.name}</strong>
+                <select
+                  value={fileRoles[idx] ?? "other"}
+                  onChange={(e) => {
+                    const role = e.target.value as ReferenceRole;
+                    setFileRoles((prev) => {
+                      const next = [...prev];
+                      next[idx] = role;
+                      return next;
+                    });
+                  }}
+                >
+                  {roles.map((role) => (
+                    <option key={role.value} value={role.value}>
+                      {role.label}
+                    </option>
+                  ))}
+                </select>
+                <button type="button" onClick={() => removeFile(idx)}>
+                  Remove
+                </button>
+              </div>
             </div>
           ))}
         </div>
       ) : null}
 
-      <div style={{ marginTop: 12 }}>
-        <label className="label">Reference image URLs (ordered)</label>
+      <div style={{ marginTop: 14 }}>
+        <label className="label">Reference image links</label>
         <div className="list">
           {urlRows.map((row, idx) => (
-            <div key={`url-row-${idx}`} className="row">
+            <div key={`url-row-${idx}`} className="reference-row">
               <input
                 placeholder="https://..."
                 value={row.url}
@@ -167,27 +259,27 @@ export function JobForm({ selectedFrameworkId, onSubmitted }: Props) {
                 }
               >
                 {roles.map((role) => (
-                  <option key={role} value={role}>
-                    {role}
+                  <option key={role.value} value={role.value}>
+                    {role.label}
                   </option>
                 ))}
               </select>
             </div>
           ))}
         </div>
-        <div className="actions" style={{ marginTop: 8 }}>
+        <div className="actions" style={{ marginTop: 10 }}>
           <button
             onClick={() => setUrlRows((prev) => [...prev, { url: "", role: "other" }])}
             type="button"
           >
-            Add URL Reference
+            Add another link
           </button>
         </div>
       </div>
 
-      <div className="actions" style={{ marginTop: 12 }}>
+      <div className="actions" style={{ marginTop: 16 }}>
         <button className="primary" onClick={submit} disabled={submitting || !vaguePrompt.trim()}>
-          {submitting ? "Submitting..." : "Run Batch"}
+          {submitting ? "Submitting..." : "Run image batch"}
         </button>
         {message ? <span className="tiny">{message}</span> : null}
       </div>

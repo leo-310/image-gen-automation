@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { createFrameworkTemplateJson } from "@/lib/frameworks";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 
 export async function GET() {
@@ -11,13 +12,23 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const body = (await request.json()) as { name: string; templateJson: Record<string, unknown> };
+  const body = (await request.json()) as {
+    name: string;
+    templateText?: string;
+    templateJson?: Record<string, unknown>;
+  };
   if (!body?.name?.trim()) return NextResponse.json({ error: "name is required" }, { status: 400 });
+
+  const templateJson =
+    typeof body.templateText === "string"
+      ? createFrameworkTemplateJson(body.templateText)
+      : (body.templateJson ?? createFrameworkTemplateJson(""));
+
   const { data, error } = await supabaseAdmin
     .from("framework_templates")
     .insert({
       name: body.name.trim(),
-      template_json: body.templateJson ?? {},
+      template_json: templateJson,
       updated_at: new Date().toISOString()
     })
     .select("*")
