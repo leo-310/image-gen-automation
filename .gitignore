@@ -1,0 +1,16 @@
+.next
+node_modules
+.env
+.env.local
+dist
+coverage
+*.log
+*.pid
+*.job
+playwright-test-*.png
+playwright-network*.log
+.smoke*
+.pw-*
+.app-smoke*
+.worker-smoke*
+.codex-next*

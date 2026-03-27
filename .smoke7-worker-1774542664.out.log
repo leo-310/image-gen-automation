@@ -1,0 +1,5 @@
+
+> image-automation-workbench@0.1.0 worker
+> tsx worker/index.ts
+
+[worker] started
