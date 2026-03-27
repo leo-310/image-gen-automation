@@ -128,7 +128,14 @@ export async function POST(request: Request) {
     }
   } finally {
     if (tempUploadPaths.length) {
-      await supabaseAdmin.storage.from(config.referencesBucket).remove(tempUploadPaths);
+      try {
+        const { error } = await supabaseAdmin.storage.from(config.referencesBucket).remove(tempUploadPaths);
+        if (error) {
+          console.error("[jobs] temp upload cleanup failed:", error.message);
+        }
+      } catch (error) {
+        console.error("[jobs] temp upload cleanup request failed:", error);
+      }
     }
   }
 

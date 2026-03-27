@@ -86,11 +86,17 @@ export function JobForm({ selectedFrameworkId, onSubmitted }: Props) {
   };
 
   const uploadFile = async (file: File): Promise<string> => {
-    const signRes = await fetch("/api/media/upload-url", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename: file.name, folder: "incoming" })
-    });
+    let signRes: Response;
+    try {
+      signRes = await fetch("/api/media/upload-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: file.name, folder: "incoming" })
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown network error";
+      throw new Error(`Failed to request upload URL: ${message}`);
+    }
     const signJson = (await signRes.json()) as {
       error?: string;
       data?: { signedUrl?: string; path?: string };
@@ -103,10 +109,16 @@ export function JobForm({ selectedFrameworkId, onSubmitted }: Props) {
     uploadBody.append("cacheControl", "3600");
     uploadBody.append("", file);
 
-    const uploadRes = await fetch(signJson.data.signedUrl, {
-      method: "PUT",
-      body: uploadBody
-    });
+    let uploadRes: Response;
+    try {
+      uploadRes = await fetch(signJson.data.signedUrl, {
+        method: "PUT",
+        body: uploadBody
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown network error";
+      throw new Error(`Failed to upload ${file.name}: ${message}`);
+    }
     if (!uploadRes.ok) {
       throw new Error(`Reference upload failed with status ${uploadRes.status}.`);
     }
@@ -140,7 +152,13 @@ export function JobForm({ selectedFrameworkId, onSubmitted }: Props) {
       form.append("uploadedRefs", JSON.stringify(uploadedRefs));
 
       setMessage("Creating jobs...");
-      const res = await fetch("/api/jobs", { method: "POST", body: form });
+      let res: Response;
+      try {
+        res = await fetch("/api/jobs", { method: "POST", body: form });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Unknown network error";
+        throw new Error(`Failed to create job: ${message}`);
+      }
       const raw = await res.text();
       let json: { error?: string; jobIds?: string[] } = {};
       try {
