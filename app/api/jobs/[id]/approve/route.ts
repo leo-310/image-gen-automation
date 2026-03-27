@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
-import { enqueueJob } from "@/lib/queue";
+import { dispatchJob } from "@/lib/job-dispatch";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+
+export const maxDuration = 300;
 
 export async function POST(
   request: Request,
@@ -18,6 +20,6 @@ export async function POST(
   const { error } = await supabaseAdmin.from("generation_jobs").update(update).eq("id", id);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
-  await enqueueJob(id);
+  await dispatchJob(id);
   return NextResponse.json({ ok: true });
 }

@@ -1,12 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { enqueueJob } from "@/lib/queue";
+import { dispatchJob } from "@/lib/job-dispatch";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import type { JobMode, ReferenceRole } from "@/lib/types";
 import { config } from "@/lib/config";
 
 type UrlReference = { url: string; role: ReferenceRole };
 type UploadedReference = { path: string; role: ReferenceRole };
+type JobReferencePreview = {
+  id: string;
+  role: string;
+  sort_order: number;
+  preview_url: string | null;
+};
+
+export const maxDuration = 300;
 
 async function uploadReferenceFile(jobId: string, file: File, index: number): Promise<string> {
   const arrayBuffer = await file.arrayBuffer();
@@ -34,13 +42,55 @@ async function copyUploadedReference(jobId: string, tempPath: string, index: num
 }
 
 export async function GET() {
-  const { data, error } = await supabaseAdmin
+  const { data: jobs, error } = await supabaseAdmin
     .from("generation_jobs")
     .select("*, generated_assets(*)")
     .order("created_at", { ascending: false })
     .limit(50);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ data });
+
+  const jobIds = (jobs ?? []).map((job) => job.id);
+  let previewsByJobId = new Map<string, JobReferencePreview[]>();
+
+  if (jobIds.length) {
+    const { data: refs, error: refsError } = await supabaseAdmin
+      .from("job_reference_images")
+      .select("id, job_id, source_type, source_path, source_url, role, sort_order")
+      .in("job_id", jobIds)
+      .order("sort_order", { ascending: true });
+
+    if (refsError) return NextResponse.json({ error: refsError.message }, { status: 500 });
+
+    const uploadRefs = (refs ?? []).filter((ref) => ref.source_type === "upload");
+    const signedUploads = await Promise.all(
+      uploadRefs.map(async (ref) => {
+        const { data: signed } = await supabaseAdmin.storage
+          .from(config.referencesBucket)
+          .createSignedUrl(ref.source_path, 3600);
+        return [ref.id, signed?.signedUrl ?? null] as const;
+      })
+    );
+    const signedMap = new Map(signedUploads);
+
+    previewsByJobId = (refs ?? []).reduce((map, ref) => {
+      const existing = map.get(ref.job_id) ?? [];
+      existing.push({
+        id: ref.id,
+        role: ref.role,
+        sort_order: ref.sort_order,
+        preview_url: ref.source_type === "url" ? (ref.source_url ?? ref.source_path) : (signedMap.get(ref.id) ?? null)
+      });
+      map.set(ref.job_id, existing);
+      return map;
+    }, new Map<string, JobReferencePreview[]>());
+  }
+
+  return NextResponse.json({
+    data: (jobs ?? []).map((job) => ({
+      ...job,
+      reference_previews: previewsByJobId.get(job.id) ?? []
+    }))
+  });
 }
 
 export async function POST(request: Request) {
@@ -124,7 +174,7 @@ export async function POST(request: Request) {
         sortOrder += 1;
       }
 
-      await enqueueJob(jobId);
+      await dispatchJob(jobId);
     }
   } finally {
     if (tempUploadPaths.length) {

@@ -105,15 +105,15 @@ export function JobForm({ selectedFrameworkId, onSubmitted }: Props) {
       throw new Error(signJson.error ?? "Failed to prepare reference upload.");
     }
 
-    const uploadBody = new FormData();
-    uploadBody.append("cacheControl", "3600");
-    uploadBody.append("", file);
-
     let uploadRes: Response;
     try {
       uploadRes = await fetch(signJson.data.signedUrl, {
         method: "PUT",
-        body: uploadBody
+        headers: {
+          "content-type": file.type || "application/octet-stream",
+          "x-upsert": "false"
+        },
+        body: file
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown network error";
