@@ -14,5 +14,5 @@ export async function POST(request: Request) {
     .from(config.referencesBucket)
     .createSignedUploadUrl(path);
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ data: { ...data, path } });
+  return NextResponse.json({ data: { ...data, path, bucket: config.referencesBucket } });
 }

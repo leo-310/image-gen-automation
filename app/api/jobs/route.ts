@@ -6,6 +6,7 @@ import type { JobMode, ReferenceRole } from "@/lib/types";
 import { config } from "@/lib/config";
 
 type UrlReference = { url: string; role: ReferenceRole };
+type UploadedReference = { path: string; role: ReferenceRole };
 
 async function uploadReferenceFile(jobId: string, file: File, index: number): Promise<string> {
   const arrayBuffer = await file.arrayBuffer();
@@ -20,6 +21,16 @@ async function uploadReferenceFile(jobId: string, file: File, index: number): Pr
     });
   if (error) throw new Error(error.message);
   return path;
+}
+
+async function copyUploadedReference(jobId: string, tempPath: string, index: number): Promise<string> {
+  const ext = tempPath.includes(".") ? tempPath.split(".").pop() : "png";
+  const destinationPath = `${jobId}/${index + 1}-${randomUUID()}.${ext}`;
+  const { error } = await supabaseAdmin.storage
+    .from(config.referencesBucket)
+    .copy(tempPath, destinationPath);
+  if (error) throw new Error(error.message);
+  return destinationPath;
 }
 
 export async function GET() {
@@ -41,60 +52,84 @@ export async function POST(request: Request) {
   const batchSize = Math.max(1, Math.min(20, Number(form.get("batchSize") ?? "1")));
   const fileRoles = JSON.parse(String(form.get("fileRoles") ?? "[]")) as ReferenceRole[];
   const urlRefs = JSON.parse(String(form.get("urlRefs") ?? "[]")) as UrlReference[];
+  const uploadedRefs = JSON.parse(String(form.get("uploadedRefs") ?? "[]")) as UploadedReference[];
   const files = form.getAll("files").filter((entry): entry is File => entry instanceof File);
+  const tempUploadPaths = [...new Set(uploadedRefs.map((ref) => ref.path?.trim()).filter(Boolean))];
 
   if (!vaguePrompt) return NextResponse.json({ error: "vaguePrompt is required" }, { status: 400 });
 
   const createdJobIds: string[] = [];
-  for (let variant = 1; variant <= batchSize; variant += 1) {
-    const { data: created, error: createError } = await supabaseAdmin
-      .from("generation_jobs")
-      .insert({
-        vague_prompt: batchSize === 1 ? vaguePrompt : `${vaguePrompt} (variant ${variant})`,
-        framework_id: frameworkId,
-        mode,
-        variant_index: variant,
-        status: "queued",
-        updated_at: new Date().toISOString()
-      })
-      .select("id")
-      .single();
-    if (createError || !created?.id) {
-      return NextResponse.json({ error: createError?.message ?? "Failed to create job" }, { status: 500 });
+  try {
+    for (let variant = 1; variant <= batchSize; variant += 1) {
+      const { data: created, error: createError } = await supabaseAdmin
+        .from("generation_jobs")
+        .insert({
+          vague_prompt: batchSize === 1 ? vaguePrompt : `${vaguePrompt} (variant ${variant})`,
+          framework_id: frameworkId,
+          mode,
+          variant_index: variant,
+          status: "queued",
+          updated_at: new Date().toISOString()
+        })
+        .select("id")
+        .single();
+      if (createError || !created?.id) {
+        return NextResponse.json({ error: createError?.message ?? "Failed to create job" }, { status: 500 });
+      }
+
+      const jobId = String(created.id);
+      createdJobIds.push(jobId);
+
+      let sortOrder = 0;
+
+      for (let i = 0; i < uploadedRefs.length; i += 1) {
+        const ref = uploadedRefs[i];
+        if (!ref.path?.trim()) continue;
+        const filePath = await copyUploadedReference(jobId, ref.path.trim(), i);
+        await supabaseAdmin.from("job_reference_images").insert({
+          job_id: jobId,
+          source_type: "upload",
+          source_path: filePath,
+          source_url: null,
+          role: ref.role ?? "other",
+          sort_order: sortOrder
+        });
+        sortOrder += 1;
+      }
+
+      for (let i = 0; i < files.length; i += 1) {
+        const filePath = await uploadReferenceFile(jobId, files[i], i + uploadedRefs.length);
+        const role = fileRoles[i] ?? "other";
+        await supabaseAdmin.from("job_reference_images").insert({
+          job_id: jobId,
+          source_type: "upload",
+          source_path: filePath,
+          source_url: null,
+          role,
+          sort_order: sortOrder
+        });
+        sortOrder += 1;
+      }
+
+      for (const ref of urlRefs) {
+        if (!ref.url?.trim()) continue;
+        await supabaseAdmin.from("job_reference_images").insert({
+          job_id: jobId,
+          source_type: "url",
+          source_path: ref.url.trim(),
+          source_url: ref.url.trim(),
+          role: ref.role ?? "other",
+          sort_order: sortOrder
+        });
+        sortOrder += 1;
+      }
+
+      await enqueueJob(jobId);
     }
-
-    const jobId = String(created.id);
-    createdJobIds.push(jobId);
-
-    let sortOrder = 0;
-    for (let i = 0; i < files.length; i += 1) {
-      const filePath = await uploadReferenceFile(jobId, files[i], i);
-      const role = fileRoles[i] ?? "other";
-      await supabaseAdmin.from("job_reference_images").insert({
-        job_id: jobId,
-        source_type: "upload",
-        source_path: filePath,
-        source_url: null,
-        role,
-        sort_order: sortOrder
-      });
-      sortOrder += 1;
+  } finally {
+    if (tempUploadPaths.length) {
+      await supabaseAdmin.storage.from(config.referencesBucket).remove(tempUploadPaths);
     }
-
-    for (const ref of urlRefs) {
-      if (!ref.url?.trim()) continue;
-      await supabaseAdmin.from("job_reference_images").insert({
-        job_id: jobId,
-        source_type: "url",
-        source_path: ref.url.trim(),
-        source_url: ref.url.trim(),
-        role: ref.role ?? "other",
-        sort_order: sortOrder
-      });
-      sortOrder += 1;
-    }
-
-    await enqueueJob(jobId);
   }
 
   return NextResponse.json({ ok: true, jobIds: createdJobIds }, { status: 201 });

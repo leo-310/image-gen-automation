@@ -14,6 +14,11 @@ type PreviewFile = {
   previewUrl: string;
 };
 
+type UploadedReference = {
+  path: string;
+  role: ReferenceRole;
+};
+
 const roles: Array<{ value: ReferenceRole; label: string }> = [
   { value: "base_product", label: "Main product" },
   { value: "target_style", label: "Style direction" },
@@ -80,43 +85,90 @@ export function JobForm({ selectedFrameworkId, onSubmitted }: Props) {
     setFileRoles((prev) => prev.filter((_, itemIndex) => itemIndex !== index));
   };
 
+  const uploadFile = async (file: File): Promise<string> => {
+    const signRes = await fetch("/api/media/upload-url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: file.name, folder: "incoming" })
+    });
+    const signJson = (await signRes.json()) as {
+      error?: string;
+      data?: { signedUrl?: string; path?: string };
+    };
+    if (!signRes.ok || !signJson.data?.signedUrl || !signJson.data.path) {
+      throw new Error(signJson.error ?? "Failed to prepare reference upload.");
+    }
+
+    const uploadBody = new FormData();
+    uploadBody.append("cacheControl", "3600");
+    uploadBody.append("", file);
+
+    const uploadRes = await fetch(signJson.data.signedUrl, {
+      method: "PUT",
+      body: uploadBody
+    });
+    if (!uploadRes.ok) {
+      throw new Error(`Reference upload failed with status ${uploadRes.status}.`);
+    }
+
+    return signJson.data.path;
+  };
+
+  const uploadReferences = async (): Promise<UploadedReference[]> => {
+    return Promise.all(
+      previewFiles.map(async (entry, index) => ({
+        path: await uploadFile(entry.file),
+        role: fileRoles[index] ?? "other"
+      }))
+    );
+  };
+
   const submit = async () => {
     setSubmitting(true);
     setMessage("");
 
-    const form = new FormData();
-    form.append("vaguePrompt", vaguePrompt);
-    form.append("frameworkId", selectedFrameworkId);
-    form.append("mode", mode);
-    form.append("batchSize", String(batchSize));
-    form.append("urlRefs", JSON.stringify(filledUrls));
-    form.append("fileRoles", JSON.stringify(fileRoles));
-    files.forEach((file) => form.append("files", file));
-
-    const res = await fetch("/api/jobs", { method: "POST", body: form });
-    const raw = await res.text();
-    let json: { error?: string; jobIds?: string[] } = {};
     try {
-      json = raw ? (JSON.parse(raw) as { error?: string; jobIds?: string[] }) : {};
-    } catch {
-      json = { error: raw || "Unexpected response while creating job." };
-    }
-    setSubmitting(false);
-    if (!res.ok || json.error) {
-      setMessage(`Error: ${json.error ?? `Request failed with status ${res.status}.`}`);
-      return;
-    }
+      setMessage(previewFiles.length ? "Uploading references..." : "Submitting...");
+      const uploadedRefs = await uploadReferences();
 
-    for (const entry of previewFiles) {
-      URL.revokeObjectURL(entry.previewUrl);
-    }
+      const form = new FormData();
+      form.append("vaguePrompt", vaguePrompt);
+      form.append("frameworkId", selectedFrameworkId);
+      form.append("mode", mode);
+      form.append("batchSize", String(batchSize));
+      form.append("urlRefs", JSON.stringify(filledUrls));
+      form.append("uploadedRefs", JSON.stringify(uploadedRefs));
 
-    setVaguePrompt("");
-    setPreviewFiles([]);
-    setFileRoles([]);
-    setUrlRows([{ url: "", role: "other" }]);
-    setMessage(`Submitted ${json.jobIds?.length ?? 0} job(s).`);
-    onSubmitted();
+      setMessage("Creating jobs...");
+      const res = await fetch("/api/jobs", { method: "POST", body: form });
+      const raw = await res.text();
+      let json: { error?: string; jobIds?: string[] } = {};
+      try {
+        json = raw ? (JSON.parse(raw) as { error?: string; jobIds?: string[] }) : {};
+      } catch {
+        json = { error: raw || "Unexpected response while creating job." };
+      }
+      if (!res.ok || json.error) {
+        setMessage(`Error: ${json.error ?? `Request failed with status ${res.status}.`}`);
+        return;
+      }
+
+      for (const entry of previewFiles) {
+        URL.revokeObjectURL(entry.previewUrl);
+      }
+
+      setVaguePrompt("");
+      setPreviewFiles([]);
+      setFileRoles([]);
+      setUrlRows([{ url: "", role: "other" }]);
+      setMessage(`Submitted ${json.jobIds?.length ?? 0} job(s).`);
+      onSubmitted();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unexpected submission failure.";
+      setMessage(`Error: ${message}`);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const onDragEnter = (event: DragEvent<HTMLLabelElement>) => {
