@@ -1,125 +1,87 @@
 # Image Automation Workbench
 
-Single-user image generation productivity app that automates:
+Image generation workflow app with:
 
-1. vague prompt + image references -> OpenAI detailed prompt
-2. detailed prompt + references -> Gemini image generation
-3. parallel execution with queueing, retries, and spend guards
+1. vague prompt + references -> OpenAI prompt expansion
+2. expanded prompt + references -> Gemini image generation
+3. Notion-backed jobs/frameworks/reference library
+4. queue-based processing with approval, retry, cancel, and spend guards
 
-## What Is Implemented
+## Runtime Model
 
-- Next.js TypeScript app with operator-focused UI
-- Framework template management
-- Settings for API keys and spend caps (encrypted at rest)
-- Job submission with:
-  - vague prompt
-  - upload references
-  - URL references
-  - reference role assignment
-  - batch size and mode (auto vs approval)
-- Job lifecycle APIs: create, read, approve, retry, cancel
-- BullMQ queue integration for parallel jobs (target concurrency = 10)
-- OpenAI prompt-expansion integration
-- Gemini generation integration
-- Supabase storage integration for references + outputs
-- 30-day retention cleanup script
-- Supabase SQL schema
+- Notion databases are the primary app database.
+- Runtime secrets and spend caps are stored locally in `APP_DATA_DIRECTORY` and encrypted at rest.
+- Uploaded references and generated outputs are stored locally and served by the app.
+- Generated outputs are mirrored into the corresponding Notion job page as image blocks.
 
-## Project Structure
+## Required Env
 
-- `app/` Next.js UI and API routes
-- `components/` reusable UI blocks
-- `lib/` queue, providers, job processing, crypto, config
-- `worker/` background queue processor
-- `scripts/` maintenance utilities
-- `supabase/schema.sql` DB schema
-
-## Prerequisites
-
-- Node.js 20+
-- npm 10+
-- Supabase project (database + storage)
-- Upstash Redis (or any Redis compatible with BullMQ)
-- OpenAI API key
-- Gemini API key
-
-## Setup
-
-1. Copy env file:
+Set these in `.env.local`:
 
 ```bash
-cp .env.example .env.local
+NEXT_PUBLIC_APP_NAME="Image Automation Workbench"
+APP_BASE_URL="http://127.0.0.1:3000"
+APP_DATA_DIRECTORY=".data"
+
+NOTION_API_TOKEN=""
+NOTION_PARENT_PAGE_ID=""
+NOTION_JOBS_DATABASE_ID=""
+NOTION_FRAMEWORKS_DATABASE_ID=""
+NOTION_REFERENCE_LIBRARY_DATABASE_ID=""
+
+REDIS_URL=""
+ENABLE_DISTRIBUTED_QUEUE="false"
+QUEUE_NAME="image-generation-jobs"
+QUEUE_CONCURRENCY="10"
+
+OPENAI_API_KEY=""
+OPENAI_MODEL="gpt-4.1"
+GEMINI_API_KEY=""
+GEMINI_MODEL="gemini-2.5-flash-image"
+
+APP_MASTER_SECRET=""
+CRON_SECRET=""
+DEFAULT_DAILY_CAP_USD="25"
+DEFAULT_BATCH_CAP_USD="5"
+DEFAULT_SOFT_THRESHOLD_PERCENT="80"
+DEFAULT_ESTIMATED_JOB_COST_USD="0.15"
 ```
 
-2. Fill `.env.local`.
+## Notion Setup
 
-3. Apply database schema in Supabase SQL editor:
-   - run `supabase/schema.sql`
+1. Create a Notion integration and copy its internal token.
+2. Share the target parent page with that integration.
+3. Set `NOTION_PARENT_PAGE_ID`.
+4. Run:
 
-4. Create storage buckets in Supabase:
-   - `references` (private recommended)
-   - `generated` (private recommended)
+```bash
+npm run notion:bootstrap
+```
 
-5. Install dependencies:
+5. Copy the returned database IDs into:
+   - `NOTION_JOBS_DATABASE_ID`
+   - `NOTION_FRAMEWORKS_DATABASE_ID`
+   - `NOTION_REFERENCE_LIBRARY_DATABASE_ID`
+
+## Dev
 
 ```bash
 npm install
-```
-
-6. Run app:
-
-```bash
 npm run dev
 ```
 
-7. Run worker in a second terminal:
+If you use Redis queueing, run the worker in a second terminal:
 
 ```bash
 npm run worker
 ```
 
-8. Optional retention cron:
-
-```bash
-npm run retention
-```
-
-## Docker (Local)
-
-Run app + worker + Redis:
-
-```bash
-docker compose up --build
-```
-
-## One-Click Deploy Files
-
-- Vercel web + cron: `vercel.json`
-- Render web + worker blueprint: `render.yaml`
-- Railway service configs:
-  - `railway.web.json`
-  - `railway.worker.json`
-
-## API Endpoints
-
-- `GET /api/frameworks`
-- `POST /api/frameworks`
-- `PUT /api/frameworks/:id`
-- `GET /api/settings`
-- `PUT /api/settings`
-- `GET /api/jobs`
-- `POST /api/jobs`
-- `GET /api/jobs/:id`
-- `POST /api/jobs/:id/approve`
-- `POST /api/jobs/:id/retry`
-- `POST /api/jobs/:id/cancel`
-- `POST /api/media/upload-url`
-- `GET /api/jobs/stream`
-
 ## Notes
 
-- Jobs run inline by default. Set `ENABLE_DISTRIBUTED_QUEUE=true` with `REDIS_URL` only when a worker process is running.
-- OpenAI/Gemini response formats may evolve; adapters are isolated in:
-  - `lib/providers/openai.ts`
-  - `lib/providers/gemini.ts`
-- Keep API keys in Settings page after boot. They are encrypted before DB storage.
+- Notion-created rows with `Status=queued` and `Queue State=pending` are auto-dispatched by the app/worker sync loop.
+- Reference images can come from:
+  - uploaded app references
+  - URLs
+  - Notion job-page attachments
+  - the Notion reference library
+- The current UI still works; it now reads and writes through the Notion-backed data layer.

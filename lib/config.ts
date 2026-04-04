@@ -13,11 +13,16 @@ const toBoolean = (value: string | undefined, fallback: boolean): boolean => {
 
 export const config = {
   appName: process.env.NEXT_PUBLIC_APP_NAME ?? "Image Automation Workbench",
-  supabaseUrl: process.env.SUPABASE_URL ?? "",
-  supabaseAnonKey: process.env.SUPABASE_ANON_KEY ?? "",
-  supabaseServiceKey: process.env.SUPABASE_SERVICE_ROLE_KEY ?? "",
-  referencesBucket: process.env.SUPABASE_REFERENCES_BUCKET ?? "references",
-  outputsBucket: process.env.SUPABASE_OUTPUTS_BUCKET ?? "generated",
+  appBaseUrl:
+    process.env.APP_BASE_URL ??
+    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "http://127.0.0.1:3000"),
+  dataDirectory: process.env.APP_DATA_DIRECTORY ?? ".data",
+  notionApiToken: process.env.NOTION_API_TOKEN ?? "",
+  notionParentPageId: process.env.NOTION_PARENT_PAGE_ID ?? "",
+  notionJobsDatabaseId: process.env.NOTION_JOBS_DATABASE_ID ?? "",
+  notionFrameworksDatabaseId: process.env.NOTION_FRAMEWORKS_DATABASE_ID ?? "",
+  notionReferenceLibraryDatabaseId: process.env.NOTION_REFERENCE_LIBRARY_DATABASE_ID ?? "",
+  notionApiVersion: process.env.NOTION_API_VERSION ?? "2022-06-28",
   redisUrl: process.env.REDIS_URL ?? "",
   distributedQueueEnabled: toBoolean(process.env.ENABLE_DISTRIBUTED_QUEUE, false),
   queueName: process.env.QUEUE_NAME ?? "image-generation-jobs",

@@ -4,10 +4,11 @@
 
 1. Create a Supabase project.
 2. In Supabase SQL editor, run `supabase/schema.sql`.
-3. Create buckets:
+3. For existing projects with production data, also run `supabase/performance-hotfix.sql` once.
+4. Create buckets:
    - `references` (private)
    - `generated` (private)
-4. Create an Upstash Redis database and copy the Redis URL.
+5. Create an Upstash Redis database and copy the Redis URL.
 
 ## 2) Keys
 

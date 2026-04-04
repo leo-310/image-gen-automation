@@ -1,4 +1,5 @@
 import { config } from "@/lib/config";
+import { normalizeGeminiImageModel } from "@/lib/gemini-models";
 import { fetchWithTimeout } from "@/lib/network";
 
 type GenerateInput = {
@@ -6,9 +7,8 @@ type GenerateInput = {
   negativePrompt?: string;
   references: { url: string }[];
   geminiApiKey: string;
+  geminiModel?: string;
 };
-
-const fallbackModels = ["gemini-3.1-flash-image-preview", "gemini-2.5-flash-image"];
 
 async function urlToInlineData(url: string): Promise<{ mimeType: string; data: string }> {
   const res = await fetchWithTimeout(url, undefined, `Reference image download (${url})`, 30_000);
@@ -37,34 +37,25 @@ export async function generateWithGemini(input: GenerateInput): Promise<Buffer[]
     }
   ];
 
-  const modelCandidates = Array.from(new Set([config.geminiModel, ...fallbackModels].filter(Boolean)));
+  const selectedModel = normalizeGeminiImageModel(input.geminiModel) ?? normalizeGeminiImageModel(config.geminiModel);
 
-  let response: Response | null = null;
-  let lastError: string | null = null;
-  for (const model of modelCandidates) {
-    response = await fetchWithTimeout(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(input.geminiApiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contents })
-      },
-      `Gemini image generation request (${model})`
-    );
-
-    if (response.ok) {
-      break;
-    }
-
-    const body = await response.text();
-    lastError = `Gemini generation failed for ${model}: ${response.status} ${body}`;
-    if (response.status !== 404) {
-      throw new Error(lastError);
-    }
+  if (!selectedModel) {
+    throw new Error("No valid Gemini image model is configured.");
   }
 
-  if (!response?.ok) {
-    throw new Error(lastError ?? "Gemini generation failed.");
+  const response = await fetchWithTimeout(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(selectedModel)}:generateContent?key=${encodeURIComponent(input.geminiApiKey)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ contents })
+    },
+    `Gemini image generation request (${selectedModel})`
+  );
+
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`Gemini generation failed for ${selectedModel}: ${response.status} ${body}`);
   }
 
   const json = (await response.json()) as {

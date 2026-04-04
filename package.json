@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "next lint",
     "worker": "tsx worker/index.ts",
-    "retention": "tsx scripts/retention.ts"
+    "retention": "tsx scripts/retention.ts",
+    "notion:bootstrap": "tsx scripts/notion-bootstrap.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.4",

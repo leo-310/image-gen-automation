@@ -1,4 +1,7 @@
-import { supabaseAdmin } from "@/lib/supabase-admin";
+import { listJobs } from "@/lib/notion-store";
+import { prepareQueuedJobsForDispatch } from "@/lib/jobs";
+
+const STREAM_ACTIVE_STATUSES = new Set(["queued", "processing_prompt", "awaiting_approval", "generating_image"]);
 
 export async function GET() {
   const stream = new ReadableStream({
@@ -8,16 +11,21 @@ export async function GET() {
 
       const send = async () => {
         if (closed) return;
-        const { data } = await supabaseAdmin
-          .from("generation_jobs")
-          .select("id,status,updated_at,error_message")
-          .order("updated_at", { ascending: false })
-          .limit(50);
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(data ?? [])}\n\n`));
+        try {
+          const queued = await prepareQueuedJobsForDispatch();
+          const jobs = await listJobs({ includeRefs: false, includePrompts: false, limit: 25 });
+          const active = jobs.filter((job) => STREAM_ACTIVE_STATUSES.has(job.status));
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ jobs: active, queued })}\n\n`));
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "stream failure";
+          controller.enqueue(encoder.encode(`event: error\ndata: ${JSON.stringify({ error: message })}\n\n`));
+        }
       };
 
-      send();
-      const timer = setInterval(send, 2000);
+      void send();
+      const timer = setInterval(() => {
+        void send();
+      }, 5000);
       controller.enqueue(encoder.encode("event: ready\ndata: ok\n\n"));
 
       return () => {

@@ -4,6 +4,7 @@ node_modules
 .env.local
 dist
 coverage
+.data
 *.log
 *.pid
 *.job

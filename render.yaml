@@ -12,11 +12,19 @@ services:
         value: 20
       - key: REDIS_URL
         sync: false
-      - key: SUPABASE_URL
+      - key: APP_BASE_URL
         sync: false
-      - key: SUPABASE_ANON_KEY
+      - key: APP_DATA_DIRECTORY
         sync: false
-      - key: SUPABASE_SERVICE_ROLE_KEY
+      - key: NOTION_API_TOKEN
+        sync: false
+      - key: NOTION_PARENT_PAGE_ID
+        sync: false
+      - key: NOTION_JOBS_DATABASE_ID
+        sync: false
+      - key: NOTION_FRAMEWORKS_DATABASE_ID
+        sync: false
+      - key: NOTION_REFERENCE_LIBRARY_DATABASE_ID
         sync: false
       - key: OPENAI_API_KEY
         sync: false
@@ -39,11 +47,19 @@ services:
         value: 20
       - key: REDIS_URL
         sync: false
-      - key: SUPABASE_URL
+      - key: APP_BASE_URL
         sync: false
-      - key: SUPABASE_ANON_KEY
+      - key: APP_DATA_DIRECTORY
         sync: false
-      - key: SUPABASE_SERVICE_ROLE_KEY
+      - key: NOTION_API_TOKEN
+        sync: false
+      - key: NOTION_PARENT_PAGE_ID
+        sync: false
+      - key: NOTION_JOBS_DATABASE_ID
+        sync: false
+      - key: NOTION_FRAMEWORKS_DATABASE_ID
+        sync: false
+      - key: NOTION_REFERENCE_LIBRARY_DATABASE_ID
         sync: false
       - key: OPENAI_API_KEY
         sync: false

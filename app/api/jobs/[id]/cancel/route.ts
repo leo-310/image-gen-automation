@@ -1,16 +1,16 @@
 import { NextResponse } from "next/server";
-import { supabaseAdmin } from "@/lib/supabase-admin";
+import { updateJob } from "@/lib/notion-store";
 
 export async function POST(
   _request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await context.params;
-  const { error } = await supabaseAdmin
-    .from("generation_jobs")
-    .update({ status: "canceled", updated_at: new Date().toISOString() })
-    .eq("id", id);
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ ok: true });
+  try {
+    const { id } = await context.params;
+    await updateJob(id, { status: "canceled", queueState: null });
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Failed to cancel job.";
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
 }

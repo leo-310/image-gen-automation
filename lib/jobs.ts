@@ -1,72 +1,122 @@
 import { config } from "@/lib/config";
-import { decryptSecret } from "@/lib/crypto";
+import { parseProductContext } from "@/lib/product-source";
+import { normalizeGeminiImageModel } from "@/lib/gemini-models";
 import { generateWithGemini } from "@/lib/providers/gemini";
 import { buildDetailedPrompt } from "@/lib/providers/openai";
-import { supabaseAdmin } from "@/lib/supabase-admin";
+import {
+  appendJobEvent,
+  attachGeneratedImagesToJobProperty,
+  type GeneratedAsset,
+  getJob,
+  getPageAttachmentReferences,
+  markJobDispatched,
+  mirrorAssetsToJobPage,
+  selectReferenceImagesFromNotion,
+  updateJob
+} from "@/lib/notion-store";
+import { saveMediaBuffer } from "@/lib/media-store";
+import { appendSpendRecord, listSpendSince } from "@/lib/spend-ledger";
+import { getRuntimeSettings, resolveGeminiKey, resolveOpenAiKey } from "@/lib/runtime-settings";
 import type { JobStatus } from "@/lib/types";
+import type { StoredJob } from "@/lib/notion-store";
 
-type DbJob = {
-  id: string;
-  vague_prompt: string;
-  framework_id: string | null;
-  mode: "auto" | "approval";
-  status: JobStatus;
-  detailed_prompt: string | null;
-  negative_prompt: string | null;
-  generation_params: Record<string, unknown> | null;
-};
+type DbJob = StoredJob;
+
+const TODAY_SPEND_CACHE_TTL_MS = 30_000;
+let todaySpendCache:
+  | {
+      dayStartIso: string;
+      value: number;
+      expiresAt: number;
+    }
+  | null = null;
 
 async function logEvent(jobId: string, eventType: string, payload: Record<string, unknown> = {}) {
-  await supabaseAdmin.from("job_events").insert({ job_id: jobId, event_type: eventType, payload });
+  await appendJobEvent(jobId, eventType, payload);
 }
 
 async function updateJobStatus(jobId: string, status: JobStatus, extra: Record<string, unknown> = {}) {
   const updatePayload: Record<string, unknown> = {
     status,
-    updated_at: new Date().toISOString(),
     ...extra
   };
   if (status !== "failed") {
     updatePayload.error_message = null;
   }
 
-  await supabaseAdmin
-    .from("generation_jobs")
-    .update(updatePayload)
-    .eq("id", jobId);
+  await updateJob(jobId, updatePayload as Partial<DbJob>);
   await logEvent(jobId, `status:${status}`, extra);
 }
 
-async function getTodaySpendUsd(): Promise<number> {
-  const start = new Date();
-  start.setUTCHours(0, 0, 0, 0);
-  const { data } = await supabaseAdmin
-    .from("spend_ledger")
-    .select("amount_usd")
-    .gte("created_at", start.toISOString());
-
-  return (data ?? []).reduce((sum, row) => sum + Number(row.amount_usd ?? 0), 0);
+function getUtcDayStartIso(now = new Date()): string {
+  const utcDayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  return utcDayStart.toISOString();
 }
 
-async function resolveReferenceUrl(sourceType: "upload" | "url", sourcePath: string): Promise<string> {
-  if (sourceType === "url") return sourcePath;
-  const { data, error } = await supabaseAdmin.storage
-    .from(config.referencesBucket)
-    .createSignedUrl(sourcePath, 3600);
-  if (error || !data?.signedUrl) {
-    throw new Error(`Failed to create signed URL for reference: ${sourcePath}`);
+function updateTodaySpendCache(amount: number): void {
+  if (!todaySpendCache) return;
+  if (todaySpendCache.dayStartIso !== getUtcDayStartIso()) return;
+  todaySpendCache.value += amount;
+  todaySpendCache.expiresAt = Date.now() + TODAY_SPEND_CACHE_TTL_MS;
+}
+
+async function getTodaySpendUsd(): Promise<number> {
+  const now = Date.now();
+  const dayStartIso = getUtcDayStartIso();
+  if (todaySpendCache && todaySpendCache.dayStartIso === dayStartIso && todaySpendCache.expiresAt > now) {
+    return todaySpendCache.value;
   }
-  return data.signedUrl;
+
+  const records = await listSpendSince(dayStartIso);
+  const value = records.reduce((sum, row) => sum + Number(row.amount_usd ?? 0), 0);
+  todaySpendCache = {
+    dayStartIso,
+    value,
+    expiresAt: now + TODAY_SPEND_CACHE_TTL_MS
+  };
+  return value;
+}
+
+function dedupeReferences(
+  refs: Array<{ id: string; role: string; sort_order: number; preview_url: string | null }>
+): Array<{ role: string; url: string }> {
+  const seen = new Set<string>();
+  return refs
+    .sort((left, right) => left.sort_order - right.sort_order)
+    .map((ref) => ({ role: ref.role, url: ref.preview_url ?? "" }))
+    .filter((ref) => ref.url)
+    .filter((ref) => {
+      if (seen.has(ref.url)) return false;
+      seen.add(ref.url);
+      return true;
+    });
+}
+
+export async function prepareQueuedJobsForDispatch(): Promise<string[]> {
+  const { listQueuedJobsForDispatch } = await import("@/lib/notion-store");
+  const { enqueueJob, getQueue } = await import("@/lib/queue");
+  const queued = await listQueuedJobsForDispatch();
+  const jobIds: string[] = [];
+  const queue = getQueue();
+
+  for (const job of queued) {
+    await markJobDispatched(job.id);
+    if (queue) {
+      await enqueueJob(job.id);
+    } else {
+      void processJob(job.id).catch((error) => {
+        console.error(`[jobs] inline notion sync failed for ${job.id}:`, error);
+      });
+    }
+    jobIds.push(job.id);
+  }
+
+  return jobIds;
 }
 
 export async function processJob(jobId: string): Promise<void> {
   try {
-    const { data: job, error: jobError } = await supabaseAdmin
-      .from("generation_jobs")
-      .select("*")
-      .eq("id", jobId)
-      .single<DbJob>();
-    if (jobError || !job) throw new Error(`Job not found: ${jobId}`);
+    const job = await getJob(jobId);
     if (job.status === "canceled") return;
 
     const shouldReuseApprovedPrompt =
@@ -78,29 +128,16 @@ export async function processJob(jobId: string): Promise<void> {
       await updateJobStatus(jobId, "processing_prompt");
     }
 
-    const [{ data: framework }, { data: refs }, { data: settings }] = await Promise.all([
-      job.framework_id
-        ? supabaseAdmin
-            .from("framework_templates")
-            .select("template_json")
-            .eq("id", job.framework_id)
-            .single()
-        : Promise.resolve({ data: null }),
-      supabaseAdmin
-        .from("job_reference_images")
-        .select("source_type, source_path, role, sort_order")
-        .eq("job_id", jobId)
-        .order("sort_order", { ascending: true }),
-      supabaseAdmin.from("app_settings").select("*").eq("id", 1).single()
-    ]);
-
-    const openAiKey = decryptSecret(settings?.openai_api_key_enc);
-    const geminiKey = decryptSecret(settings?.gemini_api_key_enc);
+    const settings = await getRuntimeSettings();
+    const openAiKey = resolveOpenAiKey(settings);
+    const geminiKey = resolveGeminiKey(settings);
+    const rawGeminiModel = job.generation_params?.geminiModel;
+    const geminiModel = typeof rawGeminiModel === "string" ? normalizeGeminiImageModel(rawGeminiModel) ?? undefined : undefined;
 
     const estimatedCost = config.defaultEstimatedJobCostUsd;
     const todaySpend = await getTodaySpendUsd();
-    const dailyCap = Number(settings?.daily_cap_usd ?? config.defaultDailyCapUsd);
-    const batchCap = Number(settings?.batch_cap_usd ?? config.defaultBatchCapUsd);
+    const dailyCap = Number(settings.daily_cap_usd ?? config.defaultDailyCapUsd);
+    const batchCap = Number(settings.batch_cap_usd ?? config.defaultBatchCapUsd);
     if (estimatedCost > batchCap || todaySpend + estimatedCost > dailyCap) {
       await updateJobStatus(jobId, "failed", {
         error_message: "Cost guardrail triggered (daily or batch cap exceeded)."
@@ -108,10 +145,19 @@ export async function processJob(jobId: string): Promise<void> {
       return;
     }
 
-    const references = [];
-    for (const ref of refs ?? []) {
-      const url = await resolveReferenceUrl(ref.source_type, ref.source_path);
-      references.push({ role: ref.role, url });
+    const attachmentRefs = await getPageAttachmentReferences(jobId, job.reference_previews?.length ?? 0);
+    const libraryRefs = await selectReferenceImagesFromNotion(job.vague_prompt, 4);
+    const refsForJob = [...(job.reference_previews ?? []), ...attachmentRefs, ...libraryRefs];
+    const references = dedupeReferences(refsForJob);
+
+    if (refsForJob.length !== (job.reference_previews?.length ?? 0)) {
+      await updateJob(jobId, { reference_previews: refsForJob });
+    }
+
+    let framework: Record<string, unknown> | null = null;
+    if (job.framework_id) {
+      const { listFrameworks } = await import("@/lib/notion-store");
+      framework = (await listFrameworks()).find((item) => item.id === job.framework_id)?.template_json ?? null;
     }
 
     const promptPackage = shouldReuseApprovedPrompt
@@ -122,30 +168,28 @@ export async function processJob(jobId: string): Promise<void> {
         }
       : await buildDetailedPrompt({
           vaguePrompt: job.vague_prompt,
-          framework: (framework?.template_json as Record<string, unknown>) ?? null,
+          framework,
           references,
+          productContext: parseProductContext(job.generation_params?.productContext),
           openAiApiKey: openAiKey
         });
 
     if (!shouldReuseApprovedPrompt) {
-      await supabaseAdmin
-        .from("generation_jobs")
-        .update({
-          detailed_prompt: promptPackage.detailedPrompt,
-          negative_prompt: promptPackage.negativePrompt ?? null,
-          generation_params: promptPackage.generationParams ?? {},
-          estimated_cost_usd: estimatedCost,
-          updated_at: new Date().toISOString()
-        })
-        .eq("id", jobId);
+      await updateJob(jobId, {
+        detailed_prompt: promptPackage.detailedPrompt,
+        negative_prompt: promptPackage.negativePrompt ?? null,
+        generation_params: {
+          ...(job.generation_params ?? {}),
+          ...(promptPackage.generationParams ?? {})
+        },
+        estimated_cost_usd: estimatedCost,
+        reference_previews: refsForJob
+      });
     } else {
-      await supabaseAdmin
-        .from("generation_jobs")
-        .update({
-          estimated_cost_usd: estimatedCost,
-          updated_at: new Date().toISOString()
-        })
-        .eq("id", jobId);
+      await updateJob(jobId, {
+        estimated_cost_usd: estimatedCost,
+        reference_previews: refsForJob
+      });
     }
 
     if (job.mode === "approval" && !shouldReuseApprovedPrompt) {
@@ -158,31 +202,33 @@ export async function processJob(jobId: string): Promise<void> {
       prompt: promptPackage.detailedPrompt,
       negativePrompt: promptPackage.negativePrompt,
       references,
-      geminiApiKey: geminiKey
+      geminiApiKey: geminiKey,
+      geminiModel
     });
 
+    const generatedAssets: GeneratedAsset[] = [];
     for (let i = 0; i < images.length; i += 1) {
-      const storagePath = `${jobId}/output-${i + 1}.png`;
-      const upload = await supabaseAdmin.storage
-        .from(config.outputsBucket)
-        .upload(storagePath, images[i], { contentType: "image/png", upsert: true });
-      if (upload.error) throw new Error(upload.error.message);
+      const media = await saveMediaBuffer({
+        kind: "outputs",
+        jobId,
+        filename: `output-${i + 1}.png`,
+        bytes: images[i]
+      });
 
-      const { data: signed } = await supabaseAdmin.storage
-        .from(config.outputsBucket)
-        .createSignedUrl(storagePath, 60 * 60 * 24);
-
-      await supabaseAdmin.from("generated_assets").insert({
-        job_id: jobId,
-        storage_path: storagePath,
-        public_url: signed?.signedUrl ?? null,
+      generatedAssets.push({
+        id: `${jobId}-asset-${i + 1}`,
+        storage_path: media.key,
+        public_url: media.publicUrl,
         metadata: { index: i + 1, bytes: images[i].length }
       });
     }
 
-    await supabaseAdmin
-      .from("spend_ledger")
-      .insert({ job_id: jobId, provider: "combined", amount_usd: estimatedCost });
+    await updateJob(jobId, { generated_assets: generatedAssets });
+    await attachGeneratedImagesToJobProperty(jobId, generatedAssets);
+    await mirrorAssetsToJobPage(jobId, generatedAssets);
+
+    await appendSpendRecord({ job_id: jobId, provider: "combined", amount_usd: estimatedCost });
+    updateTodaySpendCache(estimatedCost);
     await updateJobStatus(jobId, "completed");
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown job failure";

@@ -1,18 +1,35 @@
-import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
-import { config } from "@/lib/config";
-import { supabaseAdmin } from "@/lib/supabase-admin";
+import { saveMediaBuffer } from "@/lib/media-store";
+
+export const maxDuration = 300;
 
 export async function POST(request: Request) {
-  const body = (await request.json()) as { filename?: string; folder?: string };
-  const originalName = body.filename?.trim() || "image.png";
-  const ext = originalName.includes(".") ? originalName.split(".").pop() : "png";
-  const folder = body.folder?.trim() || "adhoc";
-  const path = `${folder}/${Date.now()}-${randomUUID()}.${ext}`;
+  try {
+    const form = await request.formData();
+    const folder = String(form.get("folder") ?? "incoming").trim();
+    const jobId = folder.replace(/[^a-zA-Z0-9_-]+/g, "-") || "incoming";
+    const file = form.get("file");
 
-  const { data, error } = await supabaseAdmin.storage
-    .from(config.referencesBucket)
-    .createSignedUploadUrl(path);
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ data: { ...data, path, bucket: config.referencesBucket } });
+    if (!(file instanceof File)) {
+      return NextResponse.json({ error: "file is required" }, { status: 400 });
+    }
+
+    const bytes = Buffer.from(await file.arrayBuffer());
+    const stored = await saveMediaBuffer({
+      kind: "references",
+      jobId,
+      filename: file.name || "image.png",
+      bytes
+    });
+
+    return NextResponse.json({
+      data: {
+        path: stored.key,
+        publicUrl: stored.publicUrl
+      }
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Failed to upload media.";
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
 }

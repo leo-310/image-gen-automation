@@ -1,44 +1,44 @@
 import { NextResponse } from "next/server";
 import { createFrameworkTemplateJson } from "@/lib/frameworks";
-import { supabaseAdmin } from "@/lib/supabase-admin";
+import { deleteFramework, updateFramework } from "@/lib/notion-store";
 
 export async function PUT(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await context.params;
-  const body = (await request.json()) as {
-    name?: string;
-    templateText?: string;
-    templateJson?: Record<string, unknown>;
-  };
-  const templateJson =
-    typeof body.templateText === "string"
-      ? createFrameworkTemplateJson(body.templateText)
-      : body.templateJson;
+  try {
+    const { id } = await context.params;
+    const body = (await request.json()) as {
+      name?: string;
+      templateText?: string;
+      templateJson?: Record<string, unknown>;
+    };
+    const templateJson =
+      typeof body.templateText === "string"
+        ? createFrameworkTemplateJson(body.templateText)
+        : body.templateJson;
 
-  const { data, error } = await supabaseAdmin
-    .from("framework_templates")
-    .update({
-      ...(body.name ? { name: body.name } : {}),
-      ...(templateJson ? { template_json: templateJson } : {}),
-      updated_at: new Date().toISOString()
-    })
-    .eq("id", id)
-    .select("*")
-    .single();
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ data });
+    const data = await updateFramework(id, {
+      name: body.name,
+      templateJson
+    });
+    return NextResponse.json({ data });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Failed to update framework.";
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
 }
 
 export async function DELETE(
   _request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await context.params;
-  const { error } = await supabaseAdmin.from("framework_templates").delete().eq("id", id);
-
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  return NextResponse.json({ ok: true });
+  try {
+    const { id } = await context.params;
+    await deleteFramework(id);
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Failed to delete framework.";
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
 }

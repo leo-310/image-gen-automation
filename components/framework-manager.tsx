@@ -17,6 +17,17 @@ type Props = {
   onSelect: (frameworkId: string) => void;
 };
 
+function ChevronIcon() {
+  return (
+    <svg viewBox="0 0 20 20" aria-hidden="true">
+      <path
+        d="M5.2 7.2a1 1 0 0 1 1.4 0L10 10.6l3.4-3.4a1 1 0 1 1 1.4 1.4l-4.1 4.1a1 1 0 0 1-1.4 0L5.2 8.6a1 1 0 0 1 0-1.4Z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
+
 export function FrameworkManager({ onSelect }: Props) {
   const [frameworks, setFrameworks] = useState<Framework[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -26,6 +37,9 @@ export function FrameworkManager({ onSelect }: Props) {
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
+  const [panelCollapsed, setPanelCollapsed] = useState(false);
+
+  const activeFramework = frameworks.find((item) => item.id === selectedId) ?? null;
 
   const applyDraft = (framework?: Framework | null) => {
     if (!framework) {
@@ -132,111 +146,143 @@ export function FrameworkManager({ onSelect }: Props) {
 
   return (
     <>
-      <section className="panel panel-elevated">
+      <section className="panel panel-elevated framework-panel">
         <div className="section-heading">
           <div>
             <span className="eyebrow">Frameworks</span>
             <h2>Prompt recipes in plain language</h2>
           </div>
-          <button
-            type="button"
-            className="ghost-button"
-            onClick={() => {
-              setMessage("");
-              applyDraft(null);
-            }}
-          >
-            New framework
-          </button>
+          <div className="framework-header-actions">
+            <button
+              type="button"
+              className="ghost-button compact-button"
+              onClick={() => {
+                setMessage("");
+                applyDraft(null);
+                setPanelCollapsed(false);
+              }}
+            >
+              New framework
+            </button>
+            <button
+              type="button"
+              className="ghost-button compact-button framework-toggle"
+              aria-expanded={!panelCollapsed}
+              aria-label={panelCollapsed ? "Expand frameworks panel" : "Collapse frameworks panel"}
+              onClick={() => setPanelCollapsed((prev) => !prev)}
+            >
+              <ChevronIcon />
+            </button>
+          </div>
         </div>
 
-        <div className="framework-layout">
-          <div className="framework-list">
-            {frameworks.length ? (
-              frameworks.map((framework) => (
-                <div
-                  key={framework.id}
-                  className={`framework-card ${selectedId === framework.id ? "selected" : ""}`}
-                >
-                  <button
-                    type="button"
-                    className="framework-select"
-                    onClick={() => {
-                      setMessage("");
-                      applyDraft(framework);
-                    }}
+        {panelCollapsed ? (
+          <div className="framework-collapsed">
+            <button
+              type="button"
+              className="framework-collapsed-summary"
+              onClick={() => setPanelCollapsed(false)}
+            >
+              <span className="tiny">Active framework</span>
+              <strong>{activeFramework?.name || name || "New framework draft"}</strong>
+              <span>
+                {activeFramework
+                  ? frameworkSummaryFromTemplate(activeFramework.template_json)
+                  : "Expand to edit or switch frameworks."}
+              </span>
+            </button>
+          </div>
+        ) : (
+          <div className="framework-layout">
+            <div className="framework-list">
+              {frameworks.length ? (
+                frameworks.map((framework) => (
+                  <div
+                    key={framework.id}
+                    className={`framework-card ${selectedId === framework.id ? "selected" : ""}`}
                   >
-                    <strong>{framework.name}</strong>
-                    <span>{frameworkSummaryFromTemplate(framework.template_json)}</span>
-                  </button>
-                  {selectedId === framework.id ? (
                     <button
                       type="button"
-                      className="subtle-link"
+                      className="framework-select"
                       onClick={() => {
-                        void remove(framework);
+                        setMessage("");
+                        applyDraft(framework);
+                        setPanelCollapsed(false);
                       }}
                     >
-                      Delete framework
+                      <strong>{framework.name}</strong>
+                      <span>{frameworkSummaryFromTemplate(framework.template_json)}</span>
                     </button>
-                  ) : null}
+                    {selectedId === framework.id ? (
+                      <button
+                        type="button"
+                        className="subtle-link"
+                        onClick={() => {
+                          void remove(framework);
+                        }}
+                      >
+                        Delete framework
+                      </button>
+                    ) : null}
+                  </div>
+                ))
+              ) : (
+                <div className="empty-state">
+                  <strong>No saved frameworks yet</strong>
+                  <span>Start with the default prompt-expansion framework and tailor it to your workflow.</span>
                 </div>
-              ))
-            ) : (
-              <div className="empty-state">
-                <strong>No saved frameworks yet</strong>
-                <span>Start with the default prompt-expansion framework and tailor it to your workflow.</span>
-              </div>
-            )}
-          </div>
-
-          <div className="framework-editor">
-            <div>
-              <label className="label">Framework name</label>
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Example: Product editorial expansion"
-              />
+              )}
             </div>
 
-            <div>
-              <div className="label-row">
-                <label className="label">Framework instructions</label>
-                <button type="button" className="ghost-button compact-button" onClick={() => setEditorOpen(true)}>
-                  Expand editor
-                </button>
+            <div className="framework-editor">
+              <div>
+                <label className="label">Framework name</label>
+                <input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Example: Product editorial expansion"
+                />
               </div>
-              <textarea
-                className="framework-textarea compact"
-                value={templateText}
-                onChange={(e) => setTemplateText(e.target.value)}
-                placeholder="Explain how the prompt should be expanded, what layers matter, and what to avoid."
-              />
-            </div>
 
-            <div className="actions">
-              <button className="primary" onClick={save} disabled={saving}>
-                {saving ? "Saving..." : editingId ? "Save changes" : "Create framework"}
-              </button>
-              {editingId ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingId(null);
-                    setSelectedId("");
-                    setName(`${name} copy`);
-                    onSelect("");
-                    setMessage("Creating a new copy from the current framework.");
-                  }}
-                >
-                  Duplicate as new
+              <div>
+                <div className="label-row">
+                  <label className="label">Framework instructions</label>
+                  <button type="button" className="ghost-button compact-button" onClick={() => setEditorOpen(true)}>
+                    Expand editor
+                  </button>
+                </div>
+                <textarea
+                  className="framework-textarea compact"
+                  value={templateText}
+                  onChange={(e) => setTemplateText(e.target.value)}
+                  placeholder="Explain how the prompt should be expanded, what layers matter, and what to avoid."
+                />
+              </div>
+
+              <div className="actions">
+                <button className="primary" onClick={save} disabled={saving}>
+                  {saving ? "Saving..." : editingId ? "Save changes" : "Create framework"}
                 </button>
-              ) : null}
-              {message ? <span className="tiny">{message}</span> : null}
+                {editingId ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingId(null);
+                      setSelectedId("");
+                      setName(`${name} copy`);
+                      onSelect("");
+                      setMessage("Creating a new copy from the current framework.");
+                      setPanelCollapsed(false);
+                    }}
+                  >
+                    Duplicate as new
+                  </button>
+                ) : null}
+                {message ? <span className="tiny">{message}</span> : null}
+              </div>
             </div>
           </div>
-        </div>
+        )}
       </section>
 
       {editorOpen ? (

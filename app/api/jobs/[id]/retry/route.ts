@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { dispatchJob } from "@/lib/job-dispatch";
-import { supabaseAdmin } from "@/lib/supabase-admin";
+import { updateJob } from "@/lib/notion-store";
 
 export const maxDuration = 300;
 
@@ -8,17 +8,18 @@ export async function POST(
   _request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await context.params;
-  const { error } = await supabaseAdmin
-    .from("generation_jobs")
-    .update({
+  try {
+    const { id } = await context.params;
+    await updateJob(id, {
       status: "queued",
       error_message: null,
-      updated_at: new Date().toISOString()
-    })
-    .eq("id", id);
+      queueState: "pending"
+    });
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-  await dispatchJob(id);
-  return NextResponse.json({ ok: true });
+    await dispatchJob(id);
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Failed to retry job.";
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
 }

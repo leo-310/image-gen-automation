@@ -2,10 +2,14 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent } from "react";
-import type { ReferenceRole } from "@/lib/types";
+import { DEFAULT_GEMINI_IMAGE_MODEL, GEMINI_IMAGE_MODELS } from "@/lib/gemini-models";
+import { buildProductContext, mergeProductImagePositions, selectProductImagePositionsFromPrompt } from "@/lib/product-source";
+import type { GeminiImageModel } from "@/lib/gemini-models";
+import type { ReferenceRole, ResolvedProductSource } from "@/lib/types";
 
 type Props = {
   selectedFrameworkId: string;
+  productSource: ResolvedProductSource | null;
   onSubmitted: () => void;
 };
 
@@ -19,6 +23,21 @@ type UploadedReference = {
   role: ReferenceRole;
 };
 
+function ImageIcon() {
+  return (
+    <svg viewBox="0 0 20 20" aria-hidden="true">
+      <path
+        d="M4.75 3.5A2.25 2.25 0 0 0 2.5 5.75v8.5a2.25 2.25 0 0 0 2.25 2.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-8.5A2.25 2.25 0 0 0 15.25 3.5H4.75Zm0 1.5h10.5c.414 0 .75.336.75.75v5.095l-2.164-2.164a1.25 1.25 0 0 0-1.768 0l-3.14 3.14-1.25-1.25a1.25 1.25 0 0 0-1.768 0L4 12.482V5.75c0-.414.336-.75.75-.75Zm1.75 1.25a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5Zm-1.75 8.75a.75.75 0 0 1-.53-.22l2.573-2.573a.25.25 0 0 1 .354 0l1.78 1.78a.75.75 0 0 0 1.06 0l3.67-3.67a.25.25 0 0 1 .354 0L16 13.432v.818a.75.75 0 0 1-.75.75H4.75Z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
+
+const OPTIMISTIC_EVENT = "jobs:optimistic-create";
+const OPTIMISTIC_DONE_EVENT = "jobs:optimistic-complete";
+const OPTIMISTIC_FAIL_EVENT = "jobs:optimistic-fail";
+
 const roles: Array<{ value: ReferenceRole; label: string }> = [
   { value: "base_product", label: "Main product" },
   { value: "target_style", label: "Style direction" },
@@ -28,10 +47,16 @@ const roles: Array<{ value: ReferenceRole; label: string }> = [
   { value: "other", label: "Other" }
 ];
 
-export function JobForm({ selectedFrameworkId, onSubmitted }: Props) {
+const geminiModelLabels: Record<GeminiImageModel, string> = {
+  "gemini-2.5-flash-image": "Gemini 2.5 Flash Image",
+  "gemini-3-pro-image-preview": "Gemini 3 Pro Image Preview"
+};
+
+export function JobForm({ selectedFrameworkId, productSource, onSubmitted }: Props) {
   const [vaguePrompt, setVaguePrompt] = useState("");
   const [mode, setMode] = useState<"auto" | "approval">("auto");
   const [batchSize, setBatchSize] = useState(1);
+  const [geminiModel, setGeminiModel] = useState<GeminiImageModel>(DEFAULT_GEMINI_IMAGE_MODEL);
   const [previewFiles, setPreviewFiles] = useState<PreviewFile[]>([]);
   const [fileRoles, setFileRoles] = useState<ReferenceRole[]>([]);
   const [urlRows, setUrlRows] = useState<Array<{ url: string; role: ReferenceRole }>>([
@@ -41,9 +66,23 @@ export function JobForm({ selectedFrameworkId, onSubmitted }: Props) {
   const [message, setMessage] = useState("");
   const [dragActive, setDragActive] = useState(false);
   const previewFilesRef = useRef<PreviewFile[]>([]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const files = useMemo(() => previewFiles.map((entry) => entry.file), [previewFiles]);
   const filledUrls = useMemo(() => urlRows.filter((row) => row.url.trim()), [urlRows]);
+  const detectedProductImagePositions = useMemo(
+    () => selectProductImagePositionsFromPrompt(vaguePrompt, productSource?.images.length ?? 0),
+    [vaguePrompt, productSource]
+  );
+  const selectedProductImagePositions = useMemo(
+    () => mergeProductImagePositions(productSource?.selectedImagePositions ?? [], detectedProductImagePositions),
+    [detectedProductImagePositions, productSource?.selectedImagePositions]
+  );
+  const selectedProductImages = useMemo(() => {
+    if (!productSource) return [];
+    return selectedProductImagePositions
+      .map((position) => productSource.images.find((image) => image.position === position))
+      .filter((image): image is NonNullable<typeof image> => Boolean(image));
+  }, [productSource, selectedProductImagePositions]);
 
   useEffect(() => {
     previewFilesRef.current = previewFiles;
@@ -86,44 +125,27 @@ export function JobForm({ selectedFrameworkId, onSubmitted }: Props) {
   };
 
   const uploadFile = async (file: File): Promise<string> => {
-    let signRes: Response;
-    try {
-      signRes = await fetch("/api/media/upload-url", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filename: file.name, folder: "incoming" })
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Unknown network error";
-      throw new Error(`Failed to request upload URL: ${message}`);
-    }
-    const signJson = (await signRes.json()) as {
-      error?: string;
-      data?: { signedUrl?: string; path?: string };
-    };
-    if (!signRes.ok || !signJson.data?.signedUrl || !signJson.data.path) {
-      throw new Error(signJson.error ?? "Failed to prepare reference upload.");
-    }
+    const body = new FormData();
+    body.append("file", file);
+    body.append("folder", "incoming");
 
-    let uploadRes: Response;
+    let res: Response;
     try {
-      uploadRes = await fetch(signJson.data.signedUrl, {
-        method: "PUT",
-        headers: {
-          "content-type": file.type || "application/octet-stream",
-          "x-upsert": "false"
-        },
-        body: file
+      res = await fetch("/api/media/upload-url", {
+        method: "POST",
+        body
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown network error";
       throw new Error(`Failed to upload ${file.name}: ${message}`);
     }
-    if (!uploadRes.ok) {
-      throw new Error(`Reference upload failed with status ${uploadRes.status}.`);
+
+    const json = (await res.json()) as { error?: string; data?: { path?: string } };
+    if (!res.ok || !json.data?.path) {
+      throw new Error(json.error ?? "Failed to prepare reference upload.");
     }
 
-    return signJson.data.path;
+    return json.data.path;
   };
 
   const uploadReferences = async (): Promise<UploadedReference[]> => {
@@ -138,16 +160,49 @@ export function JobForm({ selectedFrameworkId, onSubmitted }: Props) {
   const submit = async () => {
     setSubmitting(true);
     setMessage("");
+    const optimisticIds = Array.from({ length: Math.max(1, batchSize) }, (_, index) => `temp-${Date.now()}-${index + 1}`);
+
+    window.dispatchEvent(
+      new CustomEvent(OPTIMISTIC_EVENT, {
+        detail: {
+          jobs: optimisticIds.map((id, index) => ({
+            id,
+            vague_prompt: batchSize === 1 ? vaguePrompt : `${vaguePrompt} (variant ${index + 1})`,
+            generation_params: geminiModel ? { geminiModel } : null,
+            mode,
+            status: "queued",
+            error_message: null,
+            detailed_prompt: null,
+            updated_at: new Date().toISOString(),
+            created_at: new Date().toISOString(),
+            generated_assets: [],
+            reference_previews: [],
+            optimistic: true
+          }))
+        }
+      })
+    );
 
     try {
       setMessage(previewFiles.length ? "Uploading references..." : "Submitting...");
       const uploadedRefs = await uploadReferences();
+      const productRefs = selectedProductImages.map((image) => ({
+        url: image.url,
+        role: "base_product" as const,
+        position: image.position
+      }));
+      const productContext = productSource
+        ? buildProductContext(productSource, selectedProductImagePositions)
+        : null;
 
       const form = new FormData();
       form.append("vaguePrompt", vaguePrompt);
       form.append("frameworkId", selectedFrameworkId);
       form.append("mode", mode);
       form.append("batchSize", String(batchSize));
+      form.append("geminiModel", geminiModel);
+      form.append("productRefs", JSON.stringify(productRefs));
+      form.append("productContext", JSON.stringify(productContext));
       form.append("urlRefs", JSON.stringify(filledUrls));
       form.append("uploadedRefs", JSON.stringify(uploadedRefs));
 
@@ -180,33 +235,36 @@ export function JobForm({ selectedFrameworkId, onSubmitted }: Props) {
       setFileRoles([]);
       setUrlRows([{ url: "", role: "other" }]);
       setMessage(`Submitted ${json.jobIds?.length ?? 0} job(s).`);
+      window.dispatchEvent(new CustomEvent(OPTIMISTIC_DONE_EVENT, { detail: { ids: optimisticIds } }));
       onSubmitted();
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unexpected submission failure.";
+      window.dispatchEvent(new CustomEvent(OPTIMISTIC_FAIL_EVENT, { detail: { ids: optimisticIds } }));
       setMessage(`Error: ${message}`);
     } finally {
       setSubmitting(false);
     }
   };
 
-  const onDragEnter = (event: DragEvent<HTMLLabelElement>) => {
+  const onPromptDragEnter = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setDragActive(true);
   };
 
-  const onDragOver = (event: DragEvent<HTMLLabelElement>) => {
+  const onPromptDragOver = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setDragActive(true);
   };
 
-  const onDragLeave = (event: DragEvent<HTMLLabelElement>) => {
+  const onPromptDragLeave = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
     setDragActive(false);
   };
 
-  const onDrop = (event: DragEvent<HTMLLabelElement>) => {
+  const onPromptDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
+    event.stopPropagation();
     setDragActive(false);
     addFiles(Array.from(event.dataTransfer.files ?? []).filter((file) => file.type.startsWith("image/")));
   };
@@ -214,56 +272,95 @@ export function JobForm({ selectedFrameworkId, onSubmitted }: Props) {
   return (
     <section className="panel panel-elevated form-panel">
       <div className="section-heading">
-        <div>
-          <span className="eyebrow">Create</span>
-          <h2>Start a new image batch</h2>
-        </div>
-        <span className="tiny">
-          {selectedFrameworkId ? "Framework selected" : "Using built-in defaults until you pick a framework"}
-        </span>
+        <h2>Create Batch</h2>
       </div>
 
-      <div>
+      <div
+        className={`prompt-input-shell ${dragActive ? "drag-active" : ""}`}
+        onDragEnter={onPromptDragEnter}
+        onDragOver={onPromptDragOver}
+        onDragLeave={onPromptDragLeave}
+        onDrop={onPromptDrop}
+      >
         <textarea
           value={vaguePrompt}
           onChange={(e) => setVaguePrompt(e.target.value)}
+          onPaste={(event) => {
+            const images = Array.from(event.clipboardData.items ?? [])
+              .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+              .map((item) => item.getAsFile())
+              .filter((file): file is File => Boolean(file));
+            if (images.length) {
+              event.preventDefault();
+              addFiles(images);
+            }
+          }}
           placeholder="Example: Turn this towel into a premium spa product shot with calm natural light and a believable bathroom setting."
         />
-      </div>
-
-      <div className="row" style={{ marginTop: 12 }}>
-        <div>
-          <label className="label">Run mode</label>
-          <select value={mode} onChange={(e) => setMode(e.target.value as "auto" | "approval")}>
-            <option value="auto">Generate immediately</option>
-            <option value="approval">Let me review the prompt first</option>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          onChange={onFileInput}
+          style={{ display: "none" }}
+        />
+        <div className="prompt-runmode-control">
+          <select
+            className="prompt-runmode-select"
+            value={mode}
+            onChange={(e) => setMode(e.target.value as "auto" | "approval")}
+            aria-label="Run mode"
+          >
+            <option value="auto">Auto</option>
+            <option value="approval">Review</option>
           </select>
         </div>
-        <div>
-          <label className="label">How many variations?</label>
-          <input
-            type="number"
-            min={1}
-            max={20}
-            value={batchSize}
-            onChange={(e) => setBatchSize(Number(e.target.value))}
-          />
+        <div className="prompt-controls">
+          <select
+            className="prompt-model-select"
+            value={geminiModel}
+            onChange={(e) => setGeminiModel(e.target.value as GeminiImageModel)}
+            aria-label="Gemini image model"
+          >
+            {GEMINI_IMAGE_MODELS.map((model) => (
+              <option key={model} value={model}>
+                {geminiModelLabels[model]}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="prompt-attach-button"
+            title="Attach reference images"
+            aria-label="Attach reference images"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <ImageIcon />
+          </button>
         </div>
       </div>
 
+      {productSource ? (
+        <div className="product-batch-note">
+          <strong>{productSource.title}</strong>
+          <span>
+            {selectedProductImages.length
+              ? `Will attach product image${selectedProductImages.length === 1 ? "" : "s"} ${selectedProductImages.map((image) => `#${image.position}`).join(", ")} as live references.`
+              : "No product images are pinned yet. Click images in the product section above or mention a numbered product image in the prompt."}
+          </span>
+        </div>
+      ) : null}
+
       <div style={{ marginTop: 12 }}>
-        <label className="label">Reference images</label>
-        <label
-          className={`dropzone ${dragActive ? "drag-active" : ""}`}
-          onDragEnter={onDragEnter}
-          onDragOver={onDragOver}
-          onDragLeave={onDragLeave}
-          onDrop={onDrop}
-        >
-          <input type="file" accept="image/*" multiple onChange={onFileInput} />
-          <strong>{dragActive ? "Drop images here" : "Drag and drop images here"}</strong>
-          <span>or click to browse. Images keep their order from left to right.</span>
-        </label>
+        <label className="label">How many variations?</label>
+        <input
+          type="number"
+          min={1}
+          max={20}
+          value={batchSize}
+          onChange={(e) => setBatchSize(Number(e.target.value))}
+        />
       </div>
 
       {previewFiles.length ? (

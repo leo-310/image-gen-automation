@@ -17,6 +17,39 @@ export type ReferenceRole =
   | "background_reference"
   | "other";
 
+export type ProductImage = {
+  position: number;
+  url: string;
+  alt: string;
+};
+
+export type ResolvedProductSource = {
+  sourceUrl: string;
+  productUrl: string;
+  handle: string;
+  title: string;
+  description: string;
+  vendor: string;
+  type: string;
+  featuredImageUrl: string | null;
+  images: ProductImage[];
+  selectedImagePositions: number[];
+};
+
+export type ProductContext = {
+  sourceUrl: string;
+  productUrl: string;
+  handle: string;
+  title: string;
+  description: string;
+  vendor: string;
+  type: string;
+  featuredImageUrl: string | null;
+  galleryCount: number;
+  selectedImagePositions: number[];
+  selectedImages: ProductImage[];
+};
+
 export type FrameworkTemplate = {
   id: string;
   name: string;

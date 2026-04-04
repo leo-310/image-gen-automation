@@ -1,10 +1,29 @@
 "use client";
 
-import { useState } from "react";
-import { FrameworkManager } from "@/components/framework-manager";
-import { JobForm } from "@/components/job-form";
-import { JobList } from "@/components/job-list";
-import { SettingsPanel } from "@/components/settings-panel";
+import dynamic from "next/dynamic";
+import { useEffect, useState } from "react";
+import type { ResolvedProductSource } from "@/lib/types";
+
+const FrameworkManager = dynamic(
+  () => import("@/components/framework-manager").then((mod) => mod.FrameworkManager),
+  { ssr: false, loading: () => <PanelSkeleton variant="framework" /> }
+);
+const ProductSourcePanel = dynamic(
+  () => import("@/components/product-source-panel").then((mod) => mod.ProductSourcePanel),
+  { ssr: false, loading: () => <PanelSkeleton variant="product" /> }
+);
+const JobForm = dynamic(() => import("@/components/job-form").then((mod) => mod.JobForm), {
+  ssr: false,
+  loading: () => <PanelSkeleton variant="jobForm" />
+});
+const JobList = dynamic(() => import("@/components/job-list").then((mod) => mod.JobList), {
+  ssr: false,
+  loading: () => <PanelSkeleton variant="results" />
+});
+const SettingsPanel = dynamic(() => import("@/components/settings-panel").then((mod) => mod.SettingsPanel), {
+  ssr: false,
+  loading: () => <PanelSkeleton variant="settings" />
+});
 
 function SettingsIcon() {
   return (
@@ -17,9 +36,120 @@ function SettingsIcon() {
   );
 }
 
+type SkeletonVariant = "framework" | "product" | "jobForm" | "results" | "settings";
+
+function PanelSkeleton({ variant }: { variant: SkeletonVariant }) {
+  if (variant === "results") {
+    return (
+      <section className="panel panel-elevated results-panel skeleton-shell" aria-hidden="true">
+        <div className="skeleton-row">
+          <div className="skeleton-block skeleton-eyebrow" />
+          <div className="skeleton-block skeleton-chip" />
+        </div>
+        <div className="skeleton-block skeleton-heading" />
+        <div className="skeleton-job-list">
+          <div className="skeleton-job" />
+          <div className="skeleton-job" />
+        </div>
+      </section>
+    );
+  }
+
+  if (variant === "settings") {
+    return (
+      <section className="settings-sheet skeleton-shell" aria-hidden="true">
+        <div className="skeleton-row">
+          <div className="skeleton-block skeleton-heading" style={{ marginTop: 0 }} />
+          <div className="skeleton-block skeleton-button ghost" />
+        </div>
+        <div className="skeleton-block skeleton-line" />
+        <div className="skeleton-block skeleton-line short" />
+        <div className="skeleton-row" style={{ marginTop: 12 }}>
+          <div className="skeleton-block skeleton-input wide" />
+          <div className="skeleton-block skeleton-input wide" />
+        </div>
+        <div className="skeleton-row" style={{ marginTop: 10 }}>
+          <div className="skeleton-block skeleton-input wide" />
+          <div className="skeleton-block skeleton-input wide" />
+        </div>
+        <div className="skeleton-block skeleton-button" style={{ marginTop: 14 }} />
+      </section>
+    );
+  }
+
+  if (variant === "framework") {
+    return (
+      <section className="panel panel-elevated skeleton-shell" aria-hidden="true">
+        <div className="skeleton-row">
+          <div className="skeleton-block skeleton-eyebrow" />
+          <div className="skeleton-block skeleton-chip" />
+        </div>
+        <div className="skeleton-block skeleton-heading" />
+        <div className="skeleton-block skeleton-line" />
+        <div className="skeleton-block skeleton-line short" />
+        <div className="skeleton-layout">
+          <div className="skeleton-list">
+            <div className="skeleton-block skeleton-card" />
+            <div className="skeleton-block skeleton-card" />
+          </div>
+          <div className="skeleton-editor">
+            <div className="skeleton-block skeleton-input" />
+            <div className="skeleton-block skeleton-textarea" />
+            <div className="skeleton-block skeleton-button" />
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  if (variant === "product") {
+    return (
+      <section className="panel panel-elevated skeleton-shell" aria-hidden="true">
+        <div className="skeleton-row">
+          <div className="skeleton-block skeleton-eyebrow" />
+          <div className="skeleton-block skeleton-chip" />
+        </div>
+        <div className="skeleton-block skeleton-heading" />
+        <div className="skeleton-block skeleton-line" />
+        <div className="skeleton-product-row">
+          <div className="skeleton-block skeleton-input wide" />
+          <div className="skeleton-block skeleton-button" />
+          <div className="skeleton-block skeleton-button ghost" />
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="panel panel-elevated skeleton-shell" aria-hidden="true">
+      <div className="skeleton-row">
+        <div className="skeleton-block skeleton-eyebrow" />
+        <div className="skeleton-block skeleton-chip" />
+      </div>
+      <div className="skeleton-block skeleton-heading" />
+      <div className="skeleton-block skeleton-textarea tall" />
+      <div className="skeleton-row">
+        <div className="skeleton-block skeleton-input" />
+        <div className="skeleton-block skeleton-input" />
+      </div>
+      <div className="skeleton-block skeleton-dropzone" />
+      <div className="skeleton-block skeleton-button" />
+    </section>
+  );
+}
+
 export default function HomePage() {
   const [frameworkId, setFrameworkId] = useState("");
+  const [productSource, setProductSource] = useState<ResolvedProductSource | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void import("@/components/settings-panel");
+    }, 1200);
+
+    return () => window.clearTimeout(timer);
+  }, []);
 
   return (
     <main className="page">
@@ -53,7 +183,12 @@ export default function HomePage() {
       <section className="workspace-grid">
         <div className="stack">
           <FrameworkManager onSelect={setFrameworkId} />
-          <JobForm selectedFrameworkId={frameworkId} onSubmitted={() => undefined} />
+          <ProductSourcePanel value={productSource} onChange={setProductSource} />
+          <JobForm
+            selectedFrameworkId={frameworkId}
+            productSource={productSource}
+            onSubmitted={() => undefined}
+          />
         </div>
         <div className="stack sticky-rail">
           <JobList />

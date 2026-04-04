@@ -1,39 +1,32 @@
-import { config } from "@/lib/config";
-import { supabaseAdmin } from "@/lib/supabase-admin";
+import { deleteMediaKeys } from "@/lib/media-store";
+import { deleteJob, listJobs } from "@/lib/notion-store";
 
-export async function runRetentionCleanup(maxRows = 500): Promise<{ deletedJobs: number }> {
-  const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-  const { data: oldJobs, error: fetchError } = await supabaseAdmin
-    .from("generation_jobs")
-    .select("id")
-    .lt("created_at", cutoff)
-    .limit(maxRows);
-  if (fetchError) throw fetchError;
+export async function runRetentionCleanup(
+  maxRows = 500,
+  maxBatches = 5
+): Promise<{ deletedJobs: number; batches: number }> {
+  const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  let deletedJobs = 0;
+  let batches = 0;
 
-  const ids = (oldJobs ?? []).map((job) => String(job.id));
-  if (!ids.length) return { deletedJobs: 0 };
+  for (let batch = 0; batch < maxBatches; batch += 1) {
+    const jobs = await listJobs({ includeRefs: true, includePrompts: false, limit: maxRows });
+    const oldJobs = jobs
+      .filter((job) => new Date(job.created_at).getTime() < cutoff)
+      .slice(0, maxRows);
 
-  const { data: refs } = await supabaseAdmin
-    .from("job_reference_images")
-    .select("source_path,source_type")
-    .in("job_id", ids);
+    if (!oldJobs.length) break;
 
-  const refPaths = (refs ?? [])
-    .filter((ref) => ref.source_type === "upload")
-    .map((ref) => String(ref.source_path));
-  if (refPaths.length) {
-    await supabaseAdmin.storage.from(config.referencesBucket).remove(refPaths);
+    for (const job of oldJobs) {
+      await deleteMediaKeys((job.generated_assets ?? []).map((asset) => String(asset.storage_path ?? "")).filter(Boolean));
+      await deleteJob(job.id);
+    }
+
+    deletedJobs += oldJobs.length;
+    batches += 1;
+
+    if (oldJobs.length < maxRows) break;
   }
 
-  const { data: assets } = await supabaseAdmin
-    .from("generated_assets")
-    .select("storage_path")
-    .in("job_id", ids);
-  const outputPaths = (assets ?? []).map((asset) => String(asset.storage_path));
-  if (outputPaths.length) {
-    await supabaseAdmin.storage.from(config.outputsBucket).remove(outputPaths);
-  }
-
-  await supabaseAdmin.from("generation_jobs").delete().in("id", ids);
-  return { deletedJobs: ids.length };
+  return { deletedJobs, batches };
 }

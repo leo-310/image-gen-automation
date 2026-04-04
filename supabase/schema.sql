@@ -46,6 +46,10 @@ create table if not exists generation_jobs (
   updated_at timestamptz not null default now()
 );
 
+create index if not exists idx_generation_jobs_created_at_desc on generation_jobs(created_at desc);
+create index if not exists idx_generation_jobs_updated_at_desc on generation_jobs(updated_at desc);
+create index if not exists idx_generation_jobs_status_updated_at_desc on generation_jobs(status, updated_at desc);
+
 create table if not exists job_reference_images (
   id uuid primary key default gen_random_uuid(),
   job_id uuid not null references generation_jobs(id) on delete cascade,
@@ -58,6 +62,7 @@ create table if not exists job_reference_images (
 );
 
 create index if not exists idx_job_reference_images_job_id on job_reference_images(job_id);
+create index if not exists idx_job_reference_images_job_id_sort_order on job_reference_images(job_id, sort_order);
 
 create table if not exists generated_assets (
   id uuid primary key default gen_random_uuid(),
@@ -77,6 +82,7 @@ create table if not exists spend_ledger (
   amount_usd numeric(10,4) not null,
   created_at timestamptz not null default now()
 );
+create index if not exists idx_spend_ledger_created_at_desc on spend_ledger(created_at desc);
 
 create table if not exists job_events (
   id uuid primary key default gen_random_uuid(),
@@ -87,3 +93,4 @@ create table if not exists job_events (
 );
 
 create index if not exists idx_job_events_job_id on job_events(job_id);
+create index if not exists idx_job_events_job_id_created_at on job_events(job_id, created_at);
